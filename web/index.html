@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LogOps 日志分析</title>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: #f3f6fa; color: #203047;
+  font-family: "Microsoft YaHei", sans-serif;
+}
+main { max-width: 1180px; margin: auto; padding: 36px 24px; }
+header {
+  display: flex; justify-content: space-between;
+  align-items: center; gap: 20px; flex-wrap: wrap;
+}
+h1 { margin: 0 0 8px; font-size: 30px; }
+h2 { margin: 0 0 20px; font-size: 19px; }
+p { color: #64748b; line-height: 1.7; }
+a { color: #2463b3; text-decoration: none; margin-right: 16px; }
+button {
+  border: 0; border-radius: 8px; padding: 11px 20px;
+  background: #2463b3; color: white; cursor: pointer;
+}
+button:disabled { opacity: .6; cursor: wait; }
+.cards {
+  display: grid; grid-template-columns: repeat(4, 1fr);
+  gap: 18px; margin: 24px 0;
+}
+.card, section {
+  background: white; border: 1px solid #e3e9f0;
+  border-radius: 14px; padding: 24px;
+}
+.card span { color: #64748b; font-size: 14px; }
+.card strong { display: block; margin-top: 12px; font-size: 30px; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.wide { grid-column: 1 / -1; }
+.scroll { max-height: 360px; overflow: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td {
+  text-align: left; padding: 12px 8px;
+  border-bottom: 1px solid #edf1f5; overflow-wrap: anywhere;
+}
+th { color: #64748b; }
+td:last-child, th:last-child { text-align: right; }
+.bar-row {
+  display: grid; grid-template-columns: 95px 1fr 70px;
+  align-items: center; gap: 12px; margin: 17px 0;
+}
+.track { background: #edf2f8; height: 14px; border-radius: 7px; }
+.fill { background: #4386c6; height: 100%; border-radius: 7px; }
+#message { min-height: 25px; }
+.error { color: #b42318; }
+footer { margin-top: 24px; font-size: 13px; color: #64748b; }
+@media (max-width: 700px) {
+  .cards { grid-template-columns: 1fr 1fr; }
+  .grid { grid-template-columns: 1fr; }
+  main { padding: 24px 16px; }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <h1>LogOps 日志分析</h1>
+    <p>访问概况 · 页面排行 · 错误分布 · 小时趋势</p>
+  </div>
+  <button id="refresh" type="button">刷新报告</button>
+</header>
+
+<nav>
+  <a href="report/report.md" download>下载 Markdown 报告</a>
+  <a href="report/summary.csv" download>下载 CSV 数据</a>
+</nav>
+<p id="message" role="status" aria-live="polite">正在读取报告……</p>
+
+<div class="cards">
+  <div class="card"><span>总请求数</span><strong id="total">—</strong></div>
+  <div class="card"><span>独立 IP</span><strong id="ips">—</strong></div>
+  <div class="card"><span>5xx 请求数</span><strong id="errors">—</strong></div>
+  <div class="card"><span>5xx 占比</span><strong id="rate">—</strong></div>
+</div>
+
+<div class="grid">
+  <section>
+    <h2>热门页面</h2>
+    <div id="top" class="scroll"></div>
+  </section>
+  <section>
+    <h2>状态码分布</h2>
+    <div id="statuses"></div>
+  </section>
+  <section class="wide">
+    <h2>5xx 错误明细</h2>
+    <div id="details" class="scroll"></div>
+  </section>
+  <section class="wide">
+    <h2>按小时请求趋势</h2>
+    <div id="hourly" class="scroll"></div>
+  </section>
+</div>
+
+<footer>
+  当前演示使用生成的模拟访问日志。统计由 Shell 完成，页面展示已生成的报告；
+  刷新按钮重新读取报告文件。
+</footer>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const number = value => Number(value).toLocaleString("zh-CN");
+
+// 支持 CSV 引号字段、双引号转义和字段内逗号。
+function parseCSV(text) {
+  const rows = [];
+  let row = [], field = "", quoted = false;
+  text = text.replace(/^\uFEFF/, "");
+
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {
+      if (quoted && text[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (c === "," && !quoted) {
+      row.push(field);
+      field = "";
+    } else if (c === "\n" && !quoted) {
+      row.push(field.replace(/\r$/, ""));
+      rows.push(row);
+      row = [];
+      field = "";
+    } else {
+      field += c;
+    }
+  }
+
+  if (quoted) throw new Error("CSV 引号未闭合");
+  if (field.length || row.length) {
+    row.push(field.replace(/\r$/, ""));
+    rows.push(row);
+  }
+  return rows;
+}
+
+function renderTable(id, rows, label) {
+  const container = $(id);
+  container.replaceChildren();
+  if (!rows.length) {
+    container.textContent = "无记录";
+    return;
+  }
+
+  const table = document.createElement("table");
+  const head = table.createTHead().insertRow();
+  for (const text of [label, "请求数"]) {
+    const th = document.createElement("th");
+    th.textContent = text;
+    head.appendChild(th);
+  }
+
+  const body = table.createTBody();
+  for (const row of rows) {
+    const tr = body.insertRow();
+    tr.insertCell().textContent = row.key;
+    tr.insertCell().textContent = number(row.value);
+  }
+  container.appendChild(table);
+}
+
+function renderStatuses(rows) {
+  $("statuses").replaceChildren();
+  const max = Math.max(1, ...rows.map(row => row.value));
+  for (const row of rows) {
+    const line = document.createElement("div");
+    line.className = "bar-row";
+    const label = document.createElement("span");
+    label.textContent = row.key;
+    const track = document.createElement("div");
+    track.className = "track";
+    const fill = document.createElement("div");
+    fill.className = "fill";
+    fill.style.width = (row.value / max * 100) + "%";
+    track.appendChild(fill);
+    const count = document.createElement("span");
+    count.textContent = number(row.value);
+    line.append(label, track, count);
+    $("statuses").appendChild(line);
+  }
+}
+
+async function loadReport() {
+  $("refresh").disabled = true;
+  $("message").className = "";
+  $("message").textContent = "正在读取报告……";
+
+  try {
+    const response = await fetch("report/summary.csv", {
+      cache: "no-store",
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!response.ok) throw new Error("报告读取失败，HTTP " + response.status);
+
+    const rows = parseCSV(await response.text());
+    if (rows.shift()?.join(",") !== "section,key,value") {
+      throw new Error("CSV 表头不正确");
+    }
+
+    const data = rows.filter(row => row.some(cell => cell !== "")).map(row => {
+      const value = Number(row[2]);
+      if (row.length !== 3 || !row[2].trim() ||
+          !Number.isSafeInteger(value) || value < 0) {
+        throw new Error("CSV 中存在无效数据");
+      }
+      return { section: row[0], key: row[1], value };
+    });
+
+    const group = section => data.filter(row => row.section === section);
+    const overview = Object.fromEntries(
+      group("overview").map(row => [row.key, row.value])
+    );
+    const total = overview.total_requests;
+    const ips = overview.unique_ips;
+    if (total === undefined || ips === undefined) {
+      throw new Error("报告缺少访问概况");
+    }
+
+    const errorCount = group("statuses")
+      .filter(row => /^5\d\d$/.test(row.key))
+      .reduce((sum, row) => sum + row.value, 0);
+
+    $("total").textContent = number(total);
+    $("ips").textContent = number(ips);
+    $("errors").textContent = number(errorCount);
+    $("rate").textContent = (total ? errorCount / total * 100 : 0).toFixed(2) + "%";
+
+    renderTable("top", group("top"), "URL");
+    renderStatuses(group("statuses"));
+    renderTable("details", group("errors"), "状态码与 URL");
+    renderTable("hourly", group("hourly"), "日期、小时与时区");
+
+    $("message").textContent = "报告读取成功 · 本次读取时间：" +
+      new Date().toLocaleString("zh-CN");
+  } catch (error) {
+    $("message").className = "error";
+    $("message").textContent =
+      "读取失败：" + error.message + "。请确认分析脚本已生成报告；此前展示的数据可能已过期。";
+  } finally {
+    $("refresh").disabled = false;
+  }
+}
+
+$("refresh").addEventListener("click", loadReport);
+loadReport();
+</script>
+</body>
+</html>

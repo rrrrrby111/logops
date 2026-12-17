@@ -1,0 +1,19 @@
+# 本机配置和密码
+.env
+.env.*
+!.env.example
+
+# 自动生成的报告、运行日志和备份
+out/
+backups/
+*.log
+
+# 离线镜像包
+*.tar
+*.tar.gz
+
+# 编辑器和系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

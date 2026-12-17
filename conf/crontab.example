@@ -1,0 +1,8 @@
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# 每天北京时间 02:00 生成报告并入库
+0 2 * * * /bin/bash /home/ecs-user/logops/scripts/daily_report.sh >> /home/ecs-user/logops/out/cron-report.log 2>&1
+
+# 每 5 分钟巡检一次
+*/5 * * * * /bin/bash /home/ecs-user/logops/check.sh >> /home/ecs-user/logops/out/cron-check.log 2>&1
